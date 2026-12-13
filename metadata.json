@@ -1,0 +1,6 @@
+{
+  "name": "yt-dlp Studio & Python Extractor Inspector",
+  "description": "Professional studio for analyzing yt-dlp Python extractors, inspecting regex and test cases, building CLI commands, and exploring yt-dlp architecture.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
