@@ -8,6 +8,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerNewReleaseRoutes } from './server/newReleaseModule';
 import { registerUrlReplacementRoutes } from './server/urlReplacementModule';
+import { createEpisodePreIndexManager } from './server/episodePreIndexModule';
+import { createVegaPlayManager } from './server/vegaplayModule';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -97,14 +99,27 @@ function unsealPaUrl(sealed: string | null | undefined, sealKey: string): string
 }
 
 function decodeHtmlEntities(str: string): string {
+  if (!str) return '';
   return str
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#x27;/g, "'")
-    .replace(/&nbsp;/g, ' ');
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lsquo;|&rsquo;/gi, "'")
+    .replace(/&ldquo;|&rdquo;/gi, '"')
+    .replace(/&ndash;|&mdash;/gi, '-')
+    .replace(/&hellip;/gi, '...')
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : _m;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : _m;
+    });
 }
 
 function registerHostFromUrl(urlStr: string) {
@@ -229,19 +244,62 @@ function parseCatalogHtml(html: string): {
   return { items, totalPages, genres, industries, langs };
 }
 
+const RETRY_USER_AGENTS = [
+  USER_AGENT,
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (X11; Linux x86_64; rv:135.0) Gecko/20100101 Firefox/135.0',
+];
+
 async function fetchHdPlayPage(urlStr: string): Promise<string> {
-  const resp = await fetch(urlStr, {
-    headers: {
-      'User-Agent': USER_AGENT,
+  const refererCandidates = [`${BASE_URL}/`, 'https://www.google.com/', ''];
+  let lastErr: Error | null = null;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const ua = RETRY_USER_AGENTS[attempt % RETRY_USER_AGENTS.length];
+    const ref = refererCandidates[attempt % refererCandidates.length];
+    const headers: Record<string, string> = {
+      'User-Agent': ua,
       Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       'Accept-Language': 'en-US,en;q=0.9',
-    },
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!resp.ok) {
-    throw new Error(`hdplay4u.tv returned HTTP ${resp.status}`);
+      'Cache-Control': 'no-cache',
+    };
+    if (ref) headers.Referer = ref;
+
+    try {
+      const resp = await fetch(urlStr, {
+        headers,
+        signal: AbortSignal.timeout(18000),
+      });
+
+      if (resp.ok) {
+        const html = await resp.text();
+        const lower = html.toLowerCase();
+        const isChallenge =
+          (lower.includes('just a moment...') || lower.includes('cf-browser-verification') || lower.includes('attention required! | cloudflare')) &&
+          !html.includes('__PA_PLAY__') &&
+          !html.includes('<article');
+        if (!isChallenge && html.trim().length > 0) {
+          return html;
+        }
+        lastErr = new Error('hdplay4u.tv returned anti-bot HTML challenge');
+      } else {
+        lastErr = new Error(`hdplay4u.tv returned HTTP ${resp.status}`);
+        if (![403, 429, 500, 502, 503, 504].includes(resp.status)) {
+          throw lastErr;
+        }
+      }
+    } catch (err: any) {
+      lastErr = err instanceof Error ? err : new Error(String(err || 'Fetch failed'));
+    }
+
+    if (attempt < 2) {
+      await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+    }
   }
-  return await resp.text();
+
+  const finalErr: any = lastErr || new Error('hdplay4u.tv fetch failed after retries');
+  finalErr.httpStatus = 502;
+  throw finalErr;
 }
 
 export interface SeriesEpisode {
@@ -251,10 +309,20 @@ export interface SeriesEpisode {
   title: string;
   sourceUrl?: string;
   streamUrl?: string;
+  primaryStreamUrl?: string;
+  fallbackStreamUrl?: string;
   streamM3u8Url?: string;
   playableProxyUrl?: string;
   extractApiUrl?: string;
+  directStreamUrl?: string | null;
+  directStreams?: Array<{ id: number | string; label: string; rawM3u8Url: string; proxyUrl: string }>;
+  preIndexed?: boolean;
+  preIndexStatus?: string;
+  indexedAt?: string | null;
+  expiresAt?: string | null;
 }
+
+let episodePreIndex: ReturnType<typeof createEpisodePreIndexManager> | null = null;
 
 export interface SeriesSeasonGroup {
   season: number;
@@ -662,8 +730,19 @@ async function extractItemFromPath(
   let baseData = cachedBase && cachedBase.expiresAt > Date.now() ? cachedBase.value : null;
 
   if (!baseData) {
-    const targetUrl = `${BASE_URL}${cleanPath}`;
-    const html = await fetchHdPlayPage(targetUrl);
+    let targetUrl = `${BASE_URL}${cleanPath}`;
+    let html: string;
+    try {
+      html = await fetchHdPlayPage(targetUrl);
+    } catch (primaryErr) {
+      const fbCfg = episodePreIndex?.getFallbackConfig();
+      if (fbCfg?.enabled && fbCfg.secondaryBaseUrl) {
+        targetUrl = `${fbCfg.secondaryBaseUrl}${cleanPath}`;
+        html = await fetchHdPlayPage(targetUrl);
+      } else {
+        throw primaryErr;
+      }
+    }
 
     const sealMatch = html.match(/window\.__PA_SEAL_KEY__\s*=\s*["']([^"']+)["']/);
     const sealKey = sealMatch ? sealMatch[1] : 'pa4u-stream-seal-v1';
@@ -743,10 +822,10 @@ async function extractItemFromPath(
       isSeries,
       season: item.season || null,
       episode: item.episode || null,
-      title: item.title || movie.title || cleanPath,
-      showTitle: item.show_title || null,
-      episodeTitle: item.episode_title || null,
-      overview: item.overview || movie.overview || '',
+      title: decodeHtmlEntities(String(item.title || movie.title || cleanPath)),
+      showTitle: item.show_title ? decodeHtmlEntities(String(item.show_title)) : null,
+      episodeTitle: item.episode_title ? decodeHtmlEntities(String(item.episode_title)) : null,
+      overview: decodeHtmlEntities(String(item.overview || movie.overview || '')),
       releaseDate: item.release_date || movie.release_date || '',
       runtimeMinutes: item.runtime_minutes || movie.runtime_minutes || null,
       categories: item.categories || [],
@@ -770,14 +849,29 @@ async function extractItemFromPath(
     }
   }
 
-  const mapEp = (ep: SeriesEpisode): SeriesEpisode => ({
-    ...ep,
-    sourceUrl: `${BASE_URL}${ep.path}`,
-    streamUrl: `${proxyBase}/api/stream.m3u8?path=${encodeURIComponent(ep.path)}`,
-    streamM3u8Url: `${proxyBase}/api/stream.m3u8?path=${encodeURIComponent(ep.path)}`,
-    playableProxyUrl: `${proxyBase}/api/stream.m3u8?path=${encodeURIComponent(ep.path)}`,
-    extractApiUrl: `${proxyBase}/api/extract?path=${encodeURIComponent(ep.path)}`,
-  });
+  if (episodePreIndex && /^\/series\/[^/]+\/s-\d+\/ep-\d+/i.test(cleanPath) && baseData.streams.length > 0) {
+    episodePreIndex.upsertFromExtract(
+      cleanPath,
+      baseData.streams.map((s) => ({ id: s.id, label: s.label, rawM3u8Url: s.rawM3u8Url })),
+      {
+        title: baseData.title,
+        season: baseData.season ?? undefined,
+        episode: baseData.episode ?? undefined,
+      }
+    );
+  }
+
+  const mapEp = (ep: SeriesEpisode): SeriesEpisode =>
+    episodePreIndex
+      ? episodePreIndex.enrichEpisodePayload(ep, proxyBase)
+      : {
+          ...ep,
+          sourceUrl: `${BASE_URL}${ep.path}`,
+          streamUrl: `${proxyBase}/api/stream.m3u8?path=${encodeURIComponent(ep.path)}`,
+          streamM3u8Url: `${proxyBase}/api/stream.m3u8?path=${encodeURIComponent(ep.path)}`,
+          playableProxyUrl: `${proxyBase}/api/stream.m3u8?path=${encodeURIComponent(ep.path)}`,
+          extractApiUrl: `${proxyBase}/api/extract?path=${encodeURIComponent(ep.path)}`,
+        };
 
   return {
     ...baseData,
@@ -966,8 +1060,27 @@ async function resolveAndSendFreshStreamByPath(
   preferredIdx = 0,
   forceFreshFirst = false
 ) {
+  const cleanEpPath = itemPath.startsWith('http')
+    ? new URL(itemPath).pathname
+    : itemPath.startsWith('/')
+      ? itemPath
+      : `/${itemPath}`;
+
+  const sendPayload = (payload: { contentType: string; cacheControl: string; body: string | Buffer }) => {
+    res.setHeader('Content-Type', payload.contentType);
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', payload.cacheControl);
+    res.send(payload.body);
+  };
+
+  const tryDirectCandidateUrl = async (rawUrl: string) => {
+    await assertSafePublicHttpsUrl(rawUrl, false);
+    registerHostFromUrl(rawUrl);
+    return await fetchAndRewriteM3u8(rawUrl, proxyBase, cleanEpPath);
+  };
+
   const tryExtractAndFetch = async (forceRefresh: boolean) => {
-    const extracted = await extractItemFromPath(itemPath, proxyBase, false, forceRefresh);
+    const extracted = await extractItemFromPath(cleanEpPath, proxyBase, false, forceRefresh);
     const streams = extracted.streams.filter((s) => Boolean(s.rawM3u8Url));
     if (streams.length === 0) {
       throw new Error('No playable stream found for this item');
@@ -980,8 +1093,7 @@ async function resolveAndSendFreshStreamByPath(
     let lastErr: any = null;
     for (const candidate of ordered) {
       try {
-        const result = await fetchAndRewriteM3u8(candidate.rawM3u8Url, proxyBase, extracted.path);
-        return result;
+        return await fetchAndRewriteM3u8(candidate.rawM3u8Url, proxyBase, extracted.path);
       } catch (err: any) {
         lastErr = err;
       }
@@ -989,26 +1101,155 @@ async function resolveAndSendFreshStreamByPath(
     throw lastErr || new Error('All candidate CDN streams failed');
   };
 
-  let payload;
+  const tryFallbackUrls = async (fallbackUrls: string[]) => {
+    for (const fbUrl of fallbackUrls) {
+      try {
+        if (/\.m3u8(\?|$)/i.test(fbUrl) || !/^https?:\/\/[^/]+\/(?:watch|series)\//i.test(fbUrl)) {
+          return await tryDirectCandidateUrl(fbUrl);
+        }
+        // Fallback secondary page URL (/watch/... or /series/...)
+        const safePage = await assertSafePublicHttpsUrl(fbUrl, false);
+        const html = await fetchHdPlayPage(safePage.toString());
+        const sealKey = html.match(/window\.__PA_SEAL_KEY__\s*=\s*["']([^"']+)["']/)?.[1] || 'pa4u-stream-seal-v1';
+        const playStr =
+          html.match(/window\.__PA_PLAY__\s*=\s*(\{[\s\S]*?\});\s*(?:<\/script>|window\.|!function)/)?.[1] ||
+          html.match(/window\.__PA_PLAY__\s*=\s*(\{.*?\});/)?.[1];
+        if (!playStr) continue;
+        const playData = JSON.parse(playStr);
+        const fbStreams = Array.isArray(playData.streams) ? playData.streams : [];
+        for (const s of fbStreams) {
+          const unsealed = unsealPaUrl(s?.m3u8_url, sealKey);
+          if (!unsealed) continue;
+          try {
+            return await tryDirectCandidateUrl(unsealed);
+          } catch {
+            // continue to next candidate
+          }
+        }
+      } catch {
+        // continue to next fallback URL
+      }
+    }
+    return null;
+  };
+
+  // Dual-Source + Smart Lazy Cache via pickStreamUrl()
+  const pick = episodePreIndex
+    ? episodePreIndex.pickStreamUrl(cleanEpPath, preferredIdx)
+    : { primaryUrls: [], fallbackUrls: [], fromCache: false };
+
+  // 1. Primary (Lazy-Cached hit): fast path without touching hdplay4u.tv
+  if (!forceFreshFirst && pick.fromCache && pick.primaryUrls.length > 0) {
+    for (const cachedUrl of pick.primaryUrls) {
+      try {
+        const fastPayload = await fetchAndRewriteM3u8(cachedUrl, proxyBase, cleanEpPath);
+        sendPayload(fastPayload);
+        return;
+      } catch (err: any) {
+        const st = typeof err?.httpStatus === 'number' ? err.httpStatus : 0;
+        if (st === 403 || st === 404 || st === 410 || st === 502) {
+          // Invalidate expired/blocked cache on 403/404/HTML and re-resolve live
+          episodePreIndex?.invalidateRecord(cleanEpPath);
+        }
+      }
+    }
+    episodePreIndex?.invalidateRecord(cleanEpPath);
+    forceFreshFirst = true;
+  }
+
+  // 2. Primary Live Resolution on hdplay4u.tv (populates Smart Lazy Cache TTL 3.5h)
+  let primaryErr: any = null;
   try {
-    payload = await tryExtractAndFetch(forceFreshFirst);
+    const payload = await tryExtractAndFetch(forceFreshFirst);
+    sendPayload(payload);
+    return;
   } catch (err: any) {
+    primaryErr = err;
     if (!forceFreshFirst) {
-      // Cache-bust fallback: signed CDN URL likely expired (403/404); re-extract fresh URLs
-      payload = await tryExtractAndFetch(true);
-    } else {
-      throw err;
+      try {
+        episodePreIndex?.invalidateRecord(cleanEpPath);
+        const retryPayload = await tryExtractAndFetch(true);
+        sendPayload(retryPayload);
+        return;
+      } catch (retryErr: any) {
+        primaryErr = retryErr;
+      }
     }
   }
 
-  res.setHeader('Content-Type', payload.contentType);
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Cache-Control', payload.cacheControl);
-  res.send(payload.body);
+  // 3. Dual-Source Fallback: try secondary configured source / mirror URL on Primary 403/404/HTML failure
+  if (pick.fallbackUrls.length > 0) {
+    const fbPayload = await tryFallbackUrls(pick.fallbackUrls);
+    if (fbPayload) {
+      sendPayload(fbPayload);
+      return;
+    }
+  }
+
+  const finalErr: any = new Error(
+    `यह एपिसोड अभी उपलब्ध नहीं है — स्रोत साइट से लिंक नहीं मिला। (${primaryErr?.message || 'Source unavailable'})`
+  );
+  finalErr.httpStatus = 502;
+  throw finalErr;
 }
 
 async function startServer() {
   await preloadSavedStreamHosts();
+  const port = Number(process.env.PORT) || 3000;
+
+  episodePreIndex = createEpisodePreIndexManager({
+    getAllEpisodeTargets: async (forceRefreshCatalog = false) => {
+      const full = await buildCompleteCatalogWithEpisodes(forceRefreshCatalog);
+      const targets: Array<{
+        path: string;
+        seriesPath: string;
+        seriesTitle: string;
+        season: number;
+        episode: number;
+        title: string;
+      }> = [];
+      for (const s of full.series) {
+        for (const sg of s.seasons) {
+          for (const ep of sg.episodes) {
+            targets.push({
+              path: ep.path,
+              seriesPath: s.item.path,
+              seriesTitle: s.item.title,
+              season: ep.season,
+              episode: ep.episode,
+              title: ep.title,
+            });
+          }
+        }
+      }
+      return targets;
+    },
+    extractDirectStreamsForEpisode: async (epPath: string, forceRefresh = true) => {
+      const localBase = `http://127.0.0.1:${port}`;
+      const ext = await extractItemFromPath(epPath, localBase, false, forceRefresh);
+      return {
+        title: ext.title,
+        streams: ext.streams.map((s) => ({
+          id: s.id,
+          label: s.label,
+          rawM3u8Url: s.rawM3u8Url,
+        })),
+      };
+    },
+    registerHostFromUrl,
+    getProxyBaseUrl,
+    baseUrlGetter: () => BASE_URL,
+  });
+  await episodePreIndex.loadFromDisk();
+
+  const vegaplayManager = createVegaPlayManager({
+    getBaseUrl: () => BASE_URL,
+    getProxyBaseUrl,
+    getPort: () => port,
+    registerHostFromUrl,
+  });
+  await vegaplayManager.loadConfig();
+
   const app = express();
   app.set('trust proxy', true);
   app.use(express.json());
@@ -1165,8 +1406,41 @@ async function startServer() {
       const forceFresh = req.query.refresh === '1';
       await resolveAndSendFreshStreamByPath(raw, proxyBase, res, streamIdx, forceFresh);
     } catch (err: any) {
-      const status = typeof err?.httpStatus === 'number' && err.httpStatus >= 400 ? 502 : 502;
-      res.status(status).send(`Stream resolve error: ${err?.message || 'Unknown error'}`);
+      res.status(502).send(`Stream resolve error: ${err?.message || 'Unknown error'}`);
+    }
+  });
+
+  // Clean episodeId master playlist route: /api/hls/:episodeId/master.m3u8
+  app.get('/api/hls/:episodeId/master.m3u8', async (req: Request, res: Response) => {
+    try {
+      const episodeId = String(req.params.episodeId || '').trim();
+      const queryPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+      let targetPath = queryPath;
+
+      if (!targetPath) {
+        const epMatch = episodeId.match(/^([a-zA-Z0-9_-]+?)[-_]s(\d{1,2})[-_]?e(?:p)?(\d{1,3})$/i);
+        if (epMatch) {
+          const sNum = epMatch[2].padStart(2, '0');
+          const eNum = epMatch[3].padStart(2, '0');
+          targetPath = `/series/${epMatch[1]}/s-${sNum}/ep-${eNum}`;
+        } else if (/^\/(?:watch|series)\//.test(episodeId)) {
+          targetPath = episodeId;
+        } else if (/^[a-zA-Z0-9_-]+$/.test(episodeId)) {
+          targetPath = `/watch/${episodeId}`;
+        }
+      }
+
+      if (!targetPath || !/^\/(?:watch|series)\/[a-zA-Z0-9_/-]+$/.test(targetPath)) {
+        res.status(400).send('Invalid episodeId or path parameter');
+        return;
+      }
+
+      const proxyBase = getProxyBaseUrl(req);
+      const streamIdx = Math.max(0, Number(req.query.stream || 0));
+      const forceFresh = req.query.refresh === '1';
+      await resolveAndSendFreshStreamByPath(targetPath, proxyBase, res, streamIdx, forceFresh);
+    } catch (err: any) {
+      res.status(502).send(`HLS master resolve failed: ${err?.message || 'Upstream unavailable'}`);
     }
   });
 
@@ -1287,6 +1561,9 @@ async function startServer() {
             season: sg.season,
             episodeCount: sg.episodeCount,
             episodes: sg.episodes.map((ep) => {
+              if (episodePreIndex) {
+                return episodePreIndex.enrichEpisodePayload(ep, proxyBase);
+              }
               const epStream = `${proxyBase}/api/stream.m3u8?path=${encodeURIComponent(ep.path)}`;
               return {
                 season: ep.season,
@@ -1579,7 +1856,8 @@ async function startServer() {
     }
   });
 
-  const port = Number(process.env.PORT) || 3000;
+  episodePreIndex.registerRoutes(app);
+  vegaplayManager.registerRoutes(app);
 
   registerNewReleaseRoutes(app, {
     fetchAllCatalogPages,
@@ -1629,6 +1907,7 @@ async function startServer() {
 
   httpServer.listen(port, '0.0.0.0', () => {
     console.log(`HDPlay4u Studio server listening on http://0.0.0.0:${port}`);
+    episodePreIndex?.startScheduler();
   });
 }
 

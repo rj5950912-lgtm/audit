@@ -368,18 +368,31 @@ async function readJsonFile<T>(filePath: string, fallback: T): Promise<T> {
 }
 
 function decodeHtmlEntities(str: string): string {
+  if (!str) return '';
   return str
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#x27;/g, "'")
-    .replace(/&nbsp;/g, ' ');
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lsquo;|&rsquo;/gi, "'")
+    .replace(/&ldquo;|&rdquo;/gi, '"')
+    .replace(/&ndash;|&mdash;/gi, '-')
+    .replace(/&hellip;/gi, '...')
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : _m;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : _m;
+    });
 }
 
 function normalizeRecord(raw: any, sourceOrigin: string, nowIso: string): StoredCatalogRecord {
-  const title = String(raw.title || raw.name || raw.path || raw.id || 'Untitled').trim();
+  const title = decodeHtmlEntities(String(raw.title || raw.name || raw.path || raw.id || 'Untitled')).trim();
   const pathVal = String(raw.path || '').trim() || (() => {
     try {
       return new URL(String(raw.url || '')).pathname;
@@ -783,6 +796,29 @@ export function registerUrlReplacementRoutes(app: Express, deps: UrlReplacementM
       }
 
       if (existingUpdated && existingUpdated.items.length > 0) {
+        let changed = false;
+        const cleanItems = existingUpdated.items.map((it) => {
+          const decodedTitle = decodeHtmlEntities(String(it.title || '')).trim();
+          const decodedBadge = it.seasonBadge ? decodeHtmlEntities(String(it.seasonBadge)) : '';
+          if (decodedTitle !== it.title || decodedBadge !== (it.seasonBadge || '')) {
+            changed = true;
+            const firstChar = decodedTitle.charAt(0).toUpperCase();
+            return {
+              ...it,
+              title: decodedTitle,
+              seasonBadge: decodedBadge,
+              letter: /[A-Z]/.test(firstChar) ? firstChar : '#',
+            };
+          }
+          return it;
+        });
+        if (changed) {
+          await writeJsonAtomic(UPDATED_DATA_FILE, {
+            ...existingUpdated,
+            items: cleanItems,
+            lastUpdatedAt: new Date().toISOString(),
+          });
+        }
         return;
       }
 
@@ -1200,6 +1236,36 @@ export function registerUrlReplacementRoutes(app: Express, deps: UrlReplacementM
     lastError: '',
     promise: null,
   };
+  let lastAutoWarmupAt = 0;
+
+  async function ensureAtozWarmupStarted(proxyBase: string) {
+    if (atozScanState.scanning) return;
+    if (Date.now() - lastAutoWarmupAt < 45_000) return;
+    try {
+      await ensureInitialized();
+      const updated = await readJsonFile<UpdatedDataStore>(UPDATED_DATA_FILE, {
+        initializedAt: '',
+        lastUpdatedAt: '',
+        activeSourceUrl: '',
+        totalItems: 0,
+        items: [],
+        preservedMissingItems: [],
+      });
+      const validTotal = updated.items.filter(
+        (i) => i.path && (i.path.startsWith('/watch/') || i.path.startsWith('/series/'))
+      ).length;
+      const byPath = await readAtozRegistry();
+      const timedOutBroken = Object.values(byPath).filter(
+        (r) => r.status === 'BROKEN' && /timeout|aborted/i.test(String(r.error || ''))
+      ).length;
+      if ((Object.keys(byPath).length < validTotal || timedOutBroken > 0) && !atozScanState.scanning) {
+        lastAutoWarmupAt = Date.now();
+        await scanAtozStreams('ALL', 'all', proxyBase, true);
+      }
+    } catch {
+      // non-fatal warmup check
+    }
+  }
 
   async function readAtozRegistry(): Promise<Record<string, StreamHealthItemResult>> {
     await ensureDirs();
@@ -1221,10 +1287,26 @@ export function registerUrlReplacementRoutes(app: Express, deps: UrlReplacementM
         });
       }
     }
+    let regDirty = false;
     for (const r of Object.values(byPath)) {
+      if (r.title) {
+        const clean = decodeHtmlEntities(r.title).trim();
+        if (clean !== r.title) {
+          r.title = clean;
+          const ch = clean.charAt(0).toUpperCase();
+          r.letter = /[A-Z]/.test(ch) ? ch : '#';
+          regDirty = true;
+        }
+      }
       if (r.status === 'WORKING' && r.streamUrl) {
         deps.registerHostFromUrl(r.streamUrl);
       }
+    }
+    if (regDirty) {
+      await writeJsonAtomic(STREAM_HEALTH_ATOZ_FILE, {
+        updatedAt: new Date().toISOString(),
+        byPath,
+      });
     }
     return byPath;
   }
@@ -1307,7 +1389,7 @@ export function registerUrlReplacementRoutes(app: Express, deps: UrlReplacementM
         const streamUrl = String(candidate.rawM3u8Url);
         try {
           const parsedUrl = await assertSafePublicUrl(streamUrl);
-          const { response } = await safePublicFetch(parsedUrl.toString(), 8000, {
+          const { response } = await safePublicFetch(parsedUrl.toString(), 12000, {
             Referer: `${activeBase}/`,
             Origin: activeBase,
           });
@@ -1436,7 +1518,8 @@ export function registerUrlReplacementRoutes(app: Express, deps: UrlReplacementM
   async function scanAtozStreams(
     letterRaw: string,
     mode: 'all' | 'letter',
-    proxyBase: string
+    proxyBase: string,
+    skipAlreadyWorking = false
   ): Promise<{ started: boolean; report?: StreamHealthReport }> {
     await ensureInitialized();
     const letter = (letterRaw || 'ALL').trim().toUpperCase();
@@ -1495,9 +1578,18 @@ export function registerUrlReplacementRoutes(app: Express, deps: UrlReplacementM
       return { started: true };
     }
 
+    const existingRegistry = skipAlreadyWorking ? await readAtozRegistry() : {};
+    const pendingTargets = skipAlreadyWorking
+      ? targets.filter((t) => existingRegistry[t.path]?.status !== 'WORKING')
+      : targets;
+
+    if (pendingTargets.length === 0) {
+      return { started: false };
+    }
+
     atozScanState.scanning = true;
     atozScanState.letter = letter;
-    atozScanState.total = targets.length;
+    atozScanState.total = pendingTargets.length;
     atozScanState.completed = 0;
     atozScanState.workingCount = 0;
     atozScanState.brokenCount = 0;
@@ -1508,9 +1600,9 @@ export function registerUrlReplacementRoutes(app: Express, deps: UrlReplacementM
     const job = (async () => {
       try {
         const byPath = await readAtozRegistry();
-        const BATCH = 20;
-        for (let i = 0; i < targets.length; i += BATCH) {
-          const batch = targets.slice(i, i + BATCH);
+        const BATCH = 8;
+        for (let i = 0; i < pendingTargets.length; i += BATCH) {
+          const batch = pendingTargets.slice(i, i + BATCH);
           const settled = await Promise.all(
             batch.map((item) => probeSingleItemStreamHealth(item, activeBase, proxyBase))
           );
@@ -1521,6 +1613,19 @@ export function registerUrlReplacementRoutes(app: Express, deps: UrlReplacementM
             else atozScanState.brokenCount += 1;
           }
           await saveAtozRegistryAndFolders(byPath, activeBase);
+          if (i === 0 || (i / BATCH) % 3 === 0) {
+            const curItems = Object.values(byPath);
+            await writeJsonAtomic(STREAM_HEALTH_LATEST_FILE, {
+              ok: true,
+              checkedAt: new Date().toISOString(),
+              activeSourceUrl: activeBase,
+              totalChecked: curItems.length,
+              workingCount: curItems.filter((r) => r.status === 'WORKING').length,
+              brokenCount: curItems.filter((r) => r.status === 'BROKEN').length,
+              savedFolder: 'data/url-replacement/stream-health',
+              results: curItems.slice(0, 100),
+            } satisfies StreamHealthReport);
+          }
         }
         const allItems = Object.values(byPath);
         await writeJsonAtomic(STREAM_HEALTH_LATEST_FILE, {
@@ -1756,15 +1861,25 @@ export function registerUrlReplacementRoutes(app: Express, deps: UrlReplacementM
       const [jResp, mResp] = await Promise.all([
         fetch(`${localBase}/api/export.json?letter=ALL&includeEpisodes=1`, {
           headers: fwdHeaders,
-          signal: AbortSignal.timeout(45000),
-        }),
+          signal: AbortSignal.timeout(5000),
+        }).catch(() =>
+          fetch(`${localBase}/api/export.json?letter=ALL&includeEpisodes=0`, {
+            headers: fwdHeaders,
+            signal: AbortSignal.timeout(4000),
+          })
+        ),
         fetch(`${localBase}/api/playlist.m3u?scope=all&letter=ALL&includeEpisodes=1`, {
           headers: fwdHeaders,
-          signal: AbortSignal.timeout(45000),
-        }),
+          signal: AbortSignal.timeout(5000),
+        }).catch(() =>
+          fetch(`${localBase}/api/playlist.m3u?scope=all&letter=ALL&includeEpisodes=0`, {
+            headers: fwdHeaders,
+            signal: AbortSignal.timeout(4000),
+          })
+        ),
       ]);
-      const completeJsonText = jResp.ok ? await jResp.text() : null;
-      const completeM3uText = mResp.ok ? await mResp.text() : null;
+      const completeJsonText = jResp && jResp.ok ? await jResp.text() : null;
+      const completeM3uText = mResp && mResp.ok ? await mResp.text() : null;
       return { completeJsonText, completeM3uText };
     } catch {
       return { completeJsonText: null, completeM3uText: null };
@@ -2614,8 +2729,9 @@ export function registerUrlReplacementRoutes(app: Express, deps: UrlReplacementM
 
   // ===== REGISTERED ROUTES =====
 
-  app.get('/api/url-replacement/overview', async (_req: Request, res: Response) => {
+  app.get('/api/url-replacement/overview', async (req: Request, res: Response) => {
     try {
+      await ensureAtozWarmupStarted(deps.getProxyBaseUrl(req));
       const overview = await buildOverviewPayload();
       res.json(overview);
     } catch (err: any) {
@@ -2811,6 +2927,7 @@ export function registerUrlReplacementRoutes(app: Express, deps: UrlReplacementM
       const q = typeof req.query.q === 'string' ? req.query.q : '';
       const urlMode = req.query.urlMode === 'direct' ? 'direct' : req.query.urlMode === 'ondemand' ? 'ondemand' : 'proxy';
       const proxyBase = deps.getProxyBaseUrl(req);
+      await ensureAtozWarmupStarted(proxyBase);
       const payload = await buildWorkingStreamsAtoZPayload({ letter, type, q, urlMode }, proxyBase);
       res.json(payload);
     } catch (err: any) {
@@ -2952,18 +3069,10 @@ export function registerUrlReplacementRoutes(app: Express, deps: UrlReplacementM
     }
   });
 
-  // Auto-populate A-Z Working Streams registry in background if disk registry is empty on cold boot
-  setTimeout(() => {
-    void (async () => {
-      try {
-        await ensureInitialized();
-        const byPath = await readAtozRegistry();
-        if (Object.keys(byPath).length < 50 && !atozScanState.scanning) {
-          await scanAtozStreams('ALL', 'all', `http://127.0.0.1:${deps.getPort()}`);
-        }
-      } catch {
-        // non-fatal background warmup
-      }
-    })();
-  }, 2500);
+  // Auto-populate A-Z Working Streams registry in background if disk registry is empty on cold boot (with retries)
+  for (const delayMs of [2500, 15000, 45000]) {
+    setTimeout(() => {
+      void ensureAtozWarmupStarted(`http://127.0.0.1:${deps.getPort()}`);
+    }, delayMs);
+  }
 }

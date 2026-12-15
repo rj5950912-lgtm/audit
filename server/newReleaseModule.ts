@@ -583,6 +583,35 @@ export function registerNewReleaseRoutes(app: Express, deps: NewReleaseModuleDep
         await atomicWriteJson(TEST_REPORTS_FILE, { reports: [] });
         await createBackupSnapshot('baseline-initial');
       }
+      if (existingMain && Array.isArray(existingMain.items)) {
+        const decodeLegacy = (s: string) =>
+          s
+            .replace(/[\u200B-\u200D\uFEFF]/g, '')
+            .replace(/&amp;/gi, '&')
+            .replace(/&lt;/gi, '<')
+            .replace(/&gt;/gi, '>')
+            .replace(/&quot;/gi, '"')
+            .replace(/&apos;/gi, "'")
+            .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(Number(dec)))
+            .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => String.fromCodePoint(parseInt(hex, 16)));
+        let dirty = false;
+        const cleaned = existingMain.items.map((it) => {
+          const nextTitle = decodeLegacy(String(it.title || ''));
+          const nextSearch = it.searchText ? decodeLegacy(String(it.searchText)) : it.searchText;
+          if (nextTitle !== it.title || nextSearch !== it.searchText) {
+            dirty = true;
+            return { ...it, title: nextTitle, searchText: nextSearch };
+          }
+          return it;
+        });
+        if (dirty) {
+          await atomicWriteJson(MAIN_DATA_FILE, {
+            ...existingMain,
+            items: cleaned,
+            lastUpdatedAt: new Date().toISOString(),
+          });
+        }
+      }
 
       initialized = true;
     })();

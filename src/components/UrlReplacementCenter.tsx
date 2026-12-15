@@ -258,6 +258,29 @@ export const UrlReplacementCenter: React.FC<UrlReplacementCenterProps> = ({ onCa
     }
   };
 
+  const [downloadingZip, setDownloadingZip] = useState<boolean>(false);
+
+  const handleDownloadZipBlob = async () => {
+    setDownloadingZip(true);
+    try {
+      const resp = await fetch('/api/url-replacement/download?format=zip');
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'hdplay4u-complete-updated-data.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      alert(`ZIP Download failed: ${err?.message || 'Server error'}`);
+    } finally {
+      setDownloadingZip(false);
+    }
+  };
+
   const summary = overview?.summary;
   const audit = overview?.latestAudit;
   const latestHistory = overview?.latestHistory;
@@ -282,14 +305,15 @@ export const UrlReplacementCenter: React.FC<UrlReplacementCenterProps> = ({ onCa
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <a
-            href="/api/url-replacement/download?format=zip"
-            download="hdplay4u-complete-updated-data.zip"
-            className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs rounded-lg transition whitespace-nowrap shrink-0"
+          <button
+            type="button"
+            onClick={handleDownloadZipBlob}
+            disabled={downloadingZip}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-xs rounded-lg transition whitespace-nowrap shrink-0"
           >
-            <Download className="w-4 h-4 shrink-0" />
-            <span>DOWNLOAD COMPLETE UPDATED DATA – ZIP</span>
-          </a>
+            {downloadingZip ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
+            <span>{downloadingZip ? 'PREPARING ZIP...' : 'DOWNLOAD COMPLETE UPDATED DATA – ZIP'}</span>
+          </button>
 
           <button
             type="button"
@@ -344,14 +368,15 @@ export const UrlReplacementCenter: React.FC<UrlReplacementCenterProps> = ({ onCa
               <span>{notification.headline}</span>
               <span className="text-slate-400 font-normal text-xs">— {notification.subtitle}</span>
             </div>
-            <a
-              href="/api/url-replacement/download?format=zip"
-              download="hdplay4u-complete-updated-data.zip"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0"
+            <button
+              type="button"
+              onClick={handleDownloadZipBlob}
+              disabled={downloadingZip}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 text-emerald-300 border border-emerald-500/30 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0"
             >
-              <Download className="w-3.5 h-3.5 shrink-0" />
-              <span>ZIP सुरक्षित डाउनलोड करें</span>
-            </a>
+              {downloadingZip ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : <Download className="w-3.5 h-3.5 shrink-0" />}
+              <span>{downloadingZip ? 'डाउनलोड हो रहा है...' : 'ZIP सुरक्षित डाउनलोड करें'}</span>
+            </button>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">

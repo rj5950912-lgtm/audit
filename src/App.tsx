@@ -34,6 +34,8 @@ import { HlsVideoPlayer } from './components/HlsVideoPlayer';
 import { NewReleaseCenter } from './components/NewReleaseCenter';
 import { UrlReplacementCenter } from './components/UrlReplacementCenter';
 import { WorkingStreamsAtoZSection } from './components/WorkingStreamsAtoZSection';
+import { VegaPlaySection } from './components/VegaPlaySection';
+import { VegaPlayAzSection } from './components/VegaPlayAzSection';
 
 const REAL_HDPLAY4U_PYTHON_PLUGIN = `import base64
 import json
@@ -182,7 +184,7 @@ interface ExtractedItemData {
   seasons: ExtractedSeasonGroup[];
 }
 
-type AppTab = 'catalog' | 'complete' | 'working-streams' | 'extractor' | 'python' | 'cli' | 'new-release' | 'url-replace';
+type AppTab = 'catalog' | 'complete' | 'working-streams' | 'extractor' | 'python' | 'cli' | 'new-release' | 'url-replace' | 'vegaplay' | 'vegaplay-az';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('catalog');
@@ -327,6 +329,11 @@ export default function App() {
     } finally {
       setExtractLoading(false);
     }
+  };
+
+  const handlePlayPath = (pathOrUrl: string) => {
+    const url = pathOrUrl.startsWith('http') ? pathOrUrl : `https://vegaplay.im${pathOrUrl}`;
+    window.open(url, '_blank');
   };
 
   const buildCompleteExportQuery = useCallback(
@@ -620,10 +627,37 @@ export default function App() {
             <Radio className="w-4 h-4" />
             <span>Working Streams (A–Z)</span>
           </button>
+
+          <button
+            onClick={() => setActiveTab('vegaplay')}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition border whitespace-nowrap shrink-0 ${
+              activeTab === 'vegaplay'
+                ? 'bg-purple-400 text-slate-950 border-purple-300 shadow'
+                : 'bg-purple-500/10 text-purple-300 border-purple-500/30 hover:bg-purple-500/20'
+            }`}
+          >
+            <Globe className="w-4 h-4" />
+            <span>VegaPlay (Backup)</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('vegaplay-az')}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition border whitespace-nowrap shrink-0 ${
+              activeTab === 'vegaplay-az'
+                ? 'bg-purple-400 text-slate-950 border-purple-300 shadow'
+                : 'bg-purple-500/10 text-purple-300 border-purple-500/30 hover:bg-purple-500/20'
+            }`}
+          >
+            <Layers className="w-4 h-4" />
+            <span>VegaPlay A–Z Export</span>
+          </button>
         </nav>
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto p-5 flex flex-col gap-5">
+        {activeTab === 'vegaplay' && <VegaPlaySection onPlayItem={handlePlayPath} />}
+        {activeTab === 'vegaplay-az' && <VegaPlayAzSection onPlayItem={handlePlayPath} />}
+
         {activeTab === 'catalog' && (
           <div className="flex flex-col gap-5">
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">

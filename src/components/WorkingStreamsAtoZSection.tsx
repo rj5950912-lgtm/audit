@@ -117,6 +117,20 @@ export const WorkingStreamsAtoZSection: React.FC<WorkingStreamsAtoZSectionProps>
   const [previewText, setPreviewText] = useState<string>('');
   const [previewLoading, setPreviewLoading] = useState<boolean>(false);
 
+  const [epPreIndex, setEpPreIndex] = useState<{
+    totalEpisodes: number;
+    readyCount: number;
+    pendingCount: number;
+    failedCount: number;
+    progressPct: number;
+    running: boolean;
+    mode: string;
+    autoRefreshIntervalMinutes: number;
+    ttlHours: number;
+    lastSavedAt: string | null;
+  } | null>(null);
+  const [epPreIndexTriggering, setEpPreIndexTriggering] = useState<boolean>(false);
+
   const buildQueryString = useCallback(
     (overrideLetter?: string, extra?: Record<string, string>) => {
       const p = new URLSearchParams({
@@ -153,23 +167,79 @@ export const WorkingStreamsAtoZSection: React.FC<WorkingStreamsAtoZSectionProps>
     [buildQueryString]
   );
 
+  const loadEpisodePreIndexStatus = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/episodes/preindex/status');
+      const json = await resp.json();
+      if (resp.ok && json.ok) {
+        setEpPreIndex(json);
+      }
+    } catch {
+      // non-fatal status check
+    }
+  }, []);
+
   useEffect(() => {
     loadStatus(false);
-  }, [loadStatus]);
+    loadEpisodePreIndexStatus();
+  }, [loadStatus, loadEpisodePreIndexStatus]);
 
-  // Poll automatically while full A-Z background scan is active
+  // Poll automatically while full A-Z background scan or episode pre-index is active
   useEffect(() => {
-    if (!data?.scanState?.scanning) return;
+    if (!data?.scanState?.scanning && !epPreIndex?.running) return;
     const timer = setInterval(() => {
-      loadStatus(true);
-    }, 1500);
+      if (data?.scanState?.scanning) loadStatus(true);
+      if (epPreIndex?.running) loadEpisodePreIndexStatus();
+    }, 2000);
     return () => clearInterval(timer);
-  }, [data?.scanState?.scanning, loadStatus]);
+  }, [data?.scanState?.scanning, epPreIndex?.running, loadStatus, loadEpisodePreIndexStatus]);
+
+  const handleRunEpisodePreIndex = async (forceRefreshAll = false) => {
+    setEpPreIndexTriggering(true);
+    try {
+      const resp = await fetch('/api/episodes/preindex/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ forceRefreshAll }),
+      });
+      const json = await resp.json();
+      if (resp.ok && json.ok) {
+        setEpPreIndex(json);
+      }
+    } catch {
+      // handled silently
+    } finally {
+      setEpPreIndexTriggering(false);
+    }
+  };
+
+  const [downloadingZip, setDownloadingZip] = useState<boolean>(false);
 
   const copyText = (key: string, text: string) => {
     navigator.clipboard.writeText(text);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(''), 2000);
+  };
+
+  const handleDownloadZip = async () => {
+    setDownloadingZip(true);
+    try {
+      const resp = await fetch('/api/url-replacement/working-streams/export.zip');
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'hdplay4u-working-streams-A-to-Z-with-API.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      alert(`API Folder ZIP download failed: ${err?.message || 'Server error'}`);
+    } finally {
+      setDownloadingZip(false);
+    }
   };
 
   const handleScanLetterOrAll = async (letter: string, mode: 'all' | 'letter') => {
@@ -358,6 +428,61 @@ export const WorkingStreamsAtoZSection: React.FC<WorkingStreamsAtoZSectionProps>
         </div>
       </div>
 
+      {/* Episode 2..N Background Pre-Indexing & Auto-Refresh Status */}
+      {epPreIndex && (
+        <div className="bg-slate-900 border border-indigo-500/30 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-1 flex-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-white">
+              {epPreIndex.running ? (
+                <Loader2 className="w-4 h-4 text-indigo-400 animate-spin" />
+              ) : (
+                <ShieldCheck className="w-4 h-4 text-indigo-400" />
+              )}
+              <span>
+                Episode 2..N Direct CDN Pre-Index &amp; Auto-Refresh ({epPreIndex.readyCount} / {epPreIndex.totalEpisodes} Episodes Ready • {epPreIndex.progressPct}%)
+              </span>
+              <span className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-[10px] font-mono">
+                Auto-Refresh: {epPreIndex.autoRefreshIntervalMinutes}m • TTL {epPreIndex.ttlHours}h
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-400">
+              Pre-indexes Episode 2..N direct CDN URLs in background batches and refreshes before expiry or HTTP 403/404.
+              {epPreIndex.pendingCount > 0 && ` Pending: ${epPreIndex.pendingCount}`}
+              {epPreIndex.failedCount > 0 && ` • Retrying Failed: ${epPreIndex.failedCount}`}
+            </div>
+            {epPreIndex.running && (
+              <div className="w-full h-1.5 bg-slate-950 rounded-full overflow-hidden border border-slate-800 mt-1">
+                <div
+                  className="h-full bg-indigo-500 transition-all duration-300"
+                  style={{ width: `${epPreIndex.progressPct}%` }}
+                />
+              </div>
+            )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => handleRunEpisodePreIndex(false)}
+              disabled={epPreIndex.running || epPreIndexTriggering}
+              className="flex items-center gap-1.5 px-3 py-2 bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-200 rounded-xl text-xs font-semibold transition disabled:opacity-50"
+            >
+              {epPreIndex.running || epPreIndexTriggering ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              <span>{epPreIndex.running ? 'Pre-Indexing...' : 'Sync Missing Episodes'}</span>
+            </button>
+            <button
+              onClick={() => handleRunEpisodePreIndex(true)}
+              disabled={epPreIndex.running || epPreIndexTriggering}
+              className="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-medium transition disabled:opacity-50"
+            >
+              <span>Force Refresh All</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Download & Filter Bar */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -478,14 +603,15 @@ export const WorkingStreamsAtoZSection: React.FC<WorkingStreamsAtoZSectionProps>
               <span>Download Working .JSON</span>
             </a>
 
-            <a
-              href="/api/url-replacement/working-streams/export.zip"
-              className="flex items-center gap-2 px-4 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold rounded-xl text-xs transition"
+            <button
+              onClick={handleDownloadZip}
+              disabled={downloadingZip}
+              className="flex items-center gap-2 px-4 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold rounded-xl text-xs transition disabled:opacity-50"
               title="Includes all A-Z Working Streams (.M3U & .JSON) + Movies, Web Series, Seasons & Episodes with API links"
             >
-              <Archive className="w-4 h-4" />
-              <span>Download A–Z + API (.ZIP)</span>
-            </a>
+              {downloadingZip ? <Loader2 className="w-4 h-4 animate-spin" /> : <Archive className="w-4 h-4" />}
+              <span>{downloadingZip ? 'Building & Downloading ZIP...' : 'Download A–Z + API (.ZIP)'}</span>
+            </button>
 
             <button
               onClick={() => copyText('m3u-url', activeM3uShareUrl)}

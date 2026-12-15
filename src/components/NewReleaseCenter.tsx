@@ -258,6 +258,29 @@ export const NewReleaseCenter: React.FC<NewReleaseCenterProps> = ({ onPlayItem }
     }
   };
 
+  const [downloadingFormat, setDownloadingFormat] = useState<string>('');
+
+  const handleDownloadReleaseFile = async (format: 'zip' | 'json') => {
+    setDownloadingFormat(format);
+    try {
+      const resp = await fetch(`/api/new-release/download?format=${format}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = format === 'zip' ? 'hdplay4u-last-7-days-complete-data.zip' : 'hdplay4u-last-7-days-data.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      alert(`Download failed: ${err?.message || 'Server error'}`);
+    } finally {
+      setDownloadingFormat('');
+    }
+  };
+
   const statusBadge = (status: TestStatus) => {
     switch (status) {
       case 'PASS':
@@ -319,22 +342,22 @@ export const NewReleaseCenter: React.FC<NewReleaseCenterProps> = ({ onPlayItem }
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <a
-              href="/api/new-release/download?format=zip"
-              download
-              className="flex items-center gap-2 px-4 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold rounded-xl text-xs transition shadow-lg shadow-amber-500/10"
+            <button
+              onClick={() => handleDownloadReleaseFile('zip')}
+              disabled={Boolean(downloadingFormat)}
+              className="flex items-center gap-2 px-4 py-2.5 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 font-bold rounded-xl text-xs transition shadow-lg shadow-amber-500/10"
             >
-              <Archive className="w-4 h-4" />
-              <span>DOWNLOAD LAST 7 DAYS – COMPLETE DATA (.ZIP)</span>
-            </a>
-            <a
-              href="/api/new-release/download?format=json"
-              download
-              className="flex items-center gap-2 px-4 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-xs transition"
+              {downloadingFormat === 'zip' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Archive className="w-4 h-4" />}
+              <span>{downloadingFormat === 'zip' ? 'DOWNLOADING ZIP...' : 'DOWNLOAD LAST 7 DAYS – COMPLETE DATA (.ZIP)'}</span>
+            </button>
+            <button
+              onClick={() => handleDownloadReleaseFile('json')}
+              disabled={Boolean(downloadingFormat)}
+              className="flex items-center gap-2 px-4 py-2.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold rounded-xl text-xs transition"
             >
-              <FileJson className="w-4 h-4" />
-              <span>Complete Original .JSON</span>
-            </a>
+              {downloadingFormat === 'json' ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileJson className="w-4 h-4" />}
+              <span>{downloadingFormat === 'json' ? 'DOWNLOADING JSON...' : 'Complete Original .JSON'}</span>
+            </button>
           </div>
         </div>
 
