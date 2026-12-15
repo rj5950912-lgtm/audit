@@ -4,6 +4,7 @@ import { AlertCircle, Loader2, Volume2 } from 'lucide-react';
 
 interface HlsVideoPlayerProps {
   src: string;
+  fallbackSrc?: string;
   poster?: string;
   title?: string;
   brandName?: string;
@@ -11,6 +12,7 @@ interface HlsVideoPlayerProps {
 
 export const HlsVideoPlayer: React.FC<HlsVideoPlayerProps> = ({
   src,
+  fallbackSrc,
   poster,
   title,
   brandName,
@@ -36,6 +38,8 @@ export const HlsVideoPlayer: React.FC<HlsVideoPlayerProps> = ({
       hlsRef.current = null;
     }
 
+    let usedFallback = false;
+
     if (Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
@@ -57,6 +61,12 @@ export const HlsVideoPlayer: React.FC<HlsVideoPlayerProps> = ({
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal) {
+          if (!usedFallback && fallbackSrc && fallbackSrc !== src) {
+            usedFallback = true;
+            setStatus('loading');
+            hls.loadSource(fallbackSrc);
+            return;
+          }
           setStatus('error');
           setErrorMsg(
             data.details
@@ -74,6 +84,11 @@ export const HlsVideoPlayer: React.FC<HlsVideoPlayerProps> = ({
       video.src = src;
       const onMeta = () => setStatus('ready');
       const onErr = () => {
+        if (!usedFallback && fallbackSrc && fallbackSrc !== src) {
+          usedFallback = true;
+          video.src = fallbackSrc;
+          return;
+        }
         setStatus('error');
         setErrorMsg('Browser failed to play native HLS stream.');
       };
@@ -87,7 +102,7 @@ export const HlsVideoPlayer: React.FC<HlsVideoPlayerProps> = ({
       setStatus('error');
       setErrorMsg('HLS playback is not supported in this browser.');
     }
-  }, [src]);
+  }, [src, fallbackSrc]);
 
   const handleQualityChange = (levelIndex: number) => {
     setCurrentLevel(levelIndex);

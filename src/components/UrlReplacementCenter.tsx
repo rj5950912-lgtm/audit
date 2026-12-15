@@ -13,9 +13,11 @@ import {
   History,
   Link2,
   Loader2,
+  Play,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Video,
   XCircle,
 } from 'lucide-react';
 
@@ -23,6 +25,7 @@ type AuditStatus = 'PASS' | 'FAIL' | 'WARNING' | 'PENDING' | 'NOT IMPLEMENTED' |
 
 interface UrlReplacementCenterProps {
   onCatalogSourceChanged?: () => void;
+  onPlayItem?: (pathOrUrl: string) => void;
 }
 
 function StatusBadge({ status }: { status: AuditStatus }) {
@@ -54,8 +57,8 @@ function StatusBadge({ status }: { status: AuditStatus }) {
   );
 }
 
-export const UrlReplacementCenter: React.FC<UrlReplacementCenterProps> = ({ onCatalogSourceChanged }) => {
-  const [subTab, setSubTab] = useState<'replace' | 'audit' | 'backups'>('replace');
+export const UrlReplacementCenter: React.FC<UrlReplacementCenterProps> = ({ onCatalogSourceChanged, onPlayItem }) => {
+  const [subTab, setSubTab] = useState<'replace' | 'streams' | 'audit' | 'backups'>('replace');
   const [overview, setOverview] = useState<any>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [actionLoading, setActionLoading] = useState<string>('');
@@ -63,6 +66,11 @@ export const UrlReplacementCenter: React.FC<UrlReplacementCenterProps> = ({ onCa
   const [notification, setNotification] = useState<any>(null);
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [confirmRollbackFile, setConfirmRollbackFile] = useState<string>('');
+
+  // Stream Checker state
+  const [streamCheckLimit, setStreamCheckLimit] = useState<number>(12);
+  const [streamCheckResult, setStreamCheckResult] = useState<any>(null);
+  const [streamFilter, setStreamFilter] = useState<'ALL' | 'WORKING' | 'BROKEN'>('ALL');
 
   // URL Replacement Inputs
   const [oldUrl, setOldUrl] = useState<string>('https://hdplay4u.tv');
@@ -83,6 +91,9 @@ export const UrlReplacementCenter: React.FC<UrlReplacementCenterProps> = ({ onCa
       }
       if (data.latestHistory?.notification && !notification) {
         setNotification(data.latestHistory.notification);
+      }
+      if (data.latestStreamHealth) {
+        setStreamCheckResult((prev: any) => prev || data.latestStreamHealth);
       }
     } catch (err: any) {
       setErrorMessage(err?.message || 'Failed to load URL Replacement data');
@@ -127,6 +138,26 @@ export const UrlReplacementCenter: React.FC<UrlReplacementCenterProps> = ({ onCa
       if (r2?.probe) setNewProbe(r2.probe);
     } catch (err: any) {
       setErrorMessage(err?.message || 'URL probe failed');
+    } finally {
+      setActionLoading('');
+    }
+  };
+
+  const handleRunStreamCheck = async () => {
+    setActionLoading('stream-check');
+    setErrorMessage('');
+    try {
+      const resp = await fetch('/api/url-replacement/check-streams', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ limit: streamCheckLimit }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      setStreamCheckResult(data);
+      await loadOverview();
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Stream check failed');
     } finally {
       setActionLoading('');
     }
@@ -239,7 +270,7 @@ export const UrlReplacementCenter: React.FC<UrlReplacementCenterProps> = ({ onCa
         <div className="space-y-1.5">
           <h2 className="text-lg font-bold text-white flex items-center gap-2.5">
             <ArrowRightLeft className="w-5 h-5 text-cyan-400 shrink-0" />
-            <span>Automatic URL Replacement, Auto-Update &amp; Complete Audit</span>
+            <span>Automatic URL Replacement, Stream Health Checker &amp; Audit</span>
           </h2>
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
             <span>Active URL: <span className="font-mono text-slate-200">{summary?.activeSourceUrl || 'https://hdplay4u.tv'}</span></span>
@@ -386,12 +417,21 @@ export const UrlReplacementCenter: React.FC<UrlReplacementCenterProps> = ({ onCa
         </button>
         <button
           type="button"
+          onClick={() => setSubTab('streams')}
+          className={`px-4 py-2 rounded-lg text-xs font-medium transition whitespace-nowrap shrink-0 ${
+            subTab === 'streams' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'text-slate-400 hover:text-white'
+          }`}
+        >
+          2. Stream Health Folder ({streamCheckResult ? `${streamCheckResult.workingCount} OK / ${streamCheckResult.brokenCount} Broken` : 'Working vs Broken'})
+        </button>
+        <button
+          type="button"
           onClick={() => setSubTab('audit')}
           className={`px-4 py-2 rounded-lg text-xs font-medium transition whitespace-nowrap shrink-0 ${
             subTab === 'audit' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'text-slate-400 hover:text-white'
           }`}
         >
-          2. 11 Real Tests &amp; System Audit ({audit ? `${audit.counts.PASS}/${audit.totalFeatures} PASS` : 'Run Audit'})
+          3. 11 Real Tests &amp; System Audit ({audit ? `${audit.counts.PASS}/${audit.totalFeatures} PASS` : 'Run Audit'})
         </button>
         <button
           type="button"
@@ -400,7 +440,7 @@ export const UrlReplacementCenter: React.FC<UrlReplacementCenterProps> = ({ onCa
             subTab === 'backups' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'text-slate-400 hover:text-white'
           }`}
         >
-          3. Backups, Rollback &amp; History ({summary?.backupsCount ?? 0})
+          4. Backups, Rollback &amp; History ({summary?.backupsCount ?? 0})
         </button>
       </div>
 
@@ -604,7 +644,222 @@ export const UrlReplacementCenter: React.FC<UrlReplacementCenterProps> = ({ onCa
         </div>
       )}
 
-      {/* SUB-TAB 2: 11 REAL TESTS & COMPLETE SYSTEM AUDIT */}
+      {/* SUB-TAB 2: STREAM HEALTH CHECKER (WORKING VS BROKEN) */}
+      {overview && subTab === 'streams' && (
+        <div className="flex flex-col gap-6">
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <Video className="w-4 h-4 text-cyan-400" />
+                  <span>Stream URLs Health &amp; Availability Checker</span>
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Live probe testing for each stored movie/series to determine whether upstream HLS streams are currently ACTIVE (WORKING) or EXPIRED/BROKEN.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-2 text-xs text-slate-400">
+                  <span>Batch Limit:</span>
+                  <select
+                    value={streamCheckLimit}
+                    onChange={(e) => setStreamCheckLimit(Number(e.target.value))}
+                    className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                  >
+                    <option value={6}>6 Titles</option>
+                    <option value={12}>12 Titles</option>
+                    <option value={20}>20 Titles</option>
+                    <option value={25}>25 Titles</option>
+                    <option value={50}>50 Titles</option>
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleRunStreamCheck}
+                  disabled={Boolean(actionLoading)}
+                  className="inline-flex items-center gap-2 px-5 py-2 bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 font-semibold text-xs rounded-lg transition whitespace-nowrap shrink-0"
+                >
+                  {actionLoading === 'stream-check' ? (
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  ) : (
+                    <Video className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{actionLoading === 'stream-check' ? 'Checking Streams Live...' : 'Check Stream URLs Live'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Dedicated Folder Banner & Downloads */}
+            <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5 text-xs">
+                <div className="font-semibold text-slate-200 flex items-center gap-2">
+                  <Archive className="w-4 h-4 text-cyan-400" />
+                  <span>Saved Folder: <code className="font-mono text-cyan-300">data/url-replacement/stream-health/</code></span>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Separated lists persisted automatically in <code className="text-slate-300">working-streams.json</code> &amp; <code className="text-slate-300">broken-streams.json</code> (also bundled inside the ZIP folder <code className="text-slate-300">stream-health/</code>).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href="/api/url-replacement/download?format=working-streams"
+                  download="working-streams.json"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 rounded-lg text-xs font-semibold"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Working Streams JSON</span>
+                </a>
+                <a
+                  href="/api/url-replacement/download?format=broken-streams"
+                  download="broken-streams.json"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 rounded-lg text-xs font-semibold"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Broken Streams JSON</span>
+                </a>
+                <a
+                  href="/api/url-replacement/download?format=stream-health"
+                  download="stream-health-complete-report.json"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-medium"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Full Health Report JSON</span>
+                </a>
+              </div>
+            </div>
+
+            {!streamCheckResult && (
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-6 text-center space-y-2 text-xs text-slate-400">
+                <p>No live stream check has been run yet. Click <strong className="text-cyan-300">Check Stream URLs Live</strong> above to test upstream HLS playlists with Referer verification and sort Working vs Broken URLs into this folder.</p>
+              </div>
+            )}
+
+            {streamCheckResult && (
+              <div className="space-y-4 pt-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="bg-slate-950 border border-slate-800 rounded-lg p-3">
+                    <div className="text-slate-400">Total Checked</div>
+                    <div className="text-lg font-mono font-bold text-white tabular-nums mt-0.5">{streamCheckResult.totalChecked}</div>
+                  </div>
+                  <div className="bg-slate-950 border border-emerald-500/30 rounded-lg p-3">
+                    <div className="text-emerald-400">Working (Active)</div>
+                    <div className="text-lg font-mono font-bold text-emerald-300 tabular-nums mt-0.5">{streamCheckResult.workingCount}</div>
+                  </div>
+                  <div className="bg-slate-950 border border-rose-500/30 rounded-lg p-3">
+                    <div className="text-rose-400">Broken (Expired)</div>
+                    <div className="text-lg font-mono font-bold text-rose-300 tabular-nums mt-0.5">{streamCheckResult.brokenCount}</div>
+                  </div>
+                  <div className="bg-slate-950 border border-slate-800 rounded-lg p-3">
+                    <div className="text-slate-400">Checked At</div>
+                    <div className="text-[11px] font-mono text-slate-300 truncate mt-1">{streamCheckResult.checkedAt}</div>
+                  </div>
+                </div>
+
+                {/* Filter Pills */}
+                <div className="flex flex-wrap items-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setStreamFilter('ALL')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                      streamFilter === 'ALL'
+                        ? 'bg-cyan-500 text-slate-950'
+                        : 'bg-slate-950 border border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    All Streams ({streamCheckResult.results.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStreamFilter('WORKING')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                      streamFilter === 'WORKING'
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-slate-950 border border-slate-800 text-emerald-400 hover:text-emerald-300'
+                    }`}
+                  >
+                    Working Only ({streamCheckResult.workingCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStreamFilter('BROKEN')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                      streamFilter === 'BROKEN'
+                        ? 'bg-rose-500 text-slate-950'
+                        : 'bg-slate-950 border border-slate-800 text-rose-400 hover:text-rose-300'
+                    }`}
+                  >
+                    Broken / Expired ({streamCheckResult.brokenCount})
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto border border-slate-800 rounded-lg">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="px-3 py-2 font-medium">Title &amp; Path</th>
+                        <th className="px-3 py-2 font-medium">Status</th>
+                        <th className="px-3 py-2 font-medium text-right">HTTP</th>
+                        <th className="px-3 py-2 font-medium text-right">Latency</th>
+                        <th className="px-3 py-2 font-medium">Stream / Error Details</th>
+                        <th className="px-3 py-2 font-medium text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {streamCheckResult.results
+                        .filter((r: any) => streamFilter === 'ALL' || r.status === streamFilter)
+                        .map((r: any) => (
+                          <tr key={r.path} className="hover:bg-slate-950/60">
+                            <td className="px-3 py-2.5">
+                              <div className="font-semibold text-slate-200">{r.title}</div>
+                              <div className="font-mono text-[11px] text-slate-400">{r.path}</div>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <StatusBadge status={r.status === 'WORKING' ? 'PASS' : 'FAIL'} />
+                            </td>
+                            <td className="px-3 py-2.5 font-mono text-right tabular-nums text-slate-300">
+                              {r.httpStatus ?? '—'}
+                            </td>
+                            <td className="px-3 py-2.5 font-mono text-right tabular-nums text-slate-400">
+                              {r.latencyMs}ms
+                            </td>
+                            <td className="px-3 py-2.5 font-mono text-[11px] space-y-1">
+                              {r.error && (
+                                <div className="text-rose-400">{r.error}</div>
+                              )}
+                              {r.streamUrl ? (
+                                <span className="text-cyan-400 truncate block max-w-xs" title={r.streamUrl}>
+                                  {r.streamUrl}
+                                </span>
+                              ) : !r.error ? (
+                                <span className="text-rose-400">No stream URL</span>
+                              ) : null}
+                            </td>
+                            <td className="px-3 py-2.5 text-right">
+                              {r.status === 'WORKING' && onPlayItem && (
+                                <button
+                                  type="button"
+                                  onClick={() => onPlayItem(r.path)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 rounded text-[11px] font-semibold"
+                                >
+                                  <Play className="w-3 h-3" />
+                                  <span>Play</span>
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 3: 11 REAL TESTS & COMPLETE SYSTEM AUDIT */}
       {overview && subTab === 'audit' && (
         <div className="flex flex-col gap-6">
           {!audit ? (
@@ -738,7 +993,7 @@ export const UrlReplacementCenter: React.FC<UrlReplacementCenterProps> = ({ onCa
         </div>
       )}
 
-      {/* SUB-TAB 3: BACKUPS, ROLLBACK & HISTORY */}
+      {/* SUB-TAB 4: BACKUPS, ROLLBACK & HISTORY */}
       {overview && subTab === 'backups' && (
         <div className="flex flex-col gap-6">
           {/* Verified Backups & Rollback */}

@@ -21,6 +21,7 @@ import {
   List,
   Loader2,
   Play,
+  Radio,
   RefreshCw,
   Search,
   Share2,
@@ -32,87 +33,7 @@ import {
 import { HlsVideoPlayer } from './components/HlsVideoPlayer';
 import { NewReleaseCenter } from './components/NewReleaseCenter';
 import { UrlReplacementCenter } from './components/UrlReplacementCenter';
-
-interface CatalogItem {
-  id: string;
-  path: string;
-  url: string;
-  type: 'movie' | 'series';
-  title: string;
-  letter: string;
-  year: string;
-  quality: string;
-  genres: string[];
-  langs: string[];
-  poster: string;
-  seasonBadge: string;
-}
-
-interface ExtractedStream {
-  id: number | string;
-  label: string;
-  versionSlug: string | null;
-  languages: { code?: string; name?: string }[] | string[];
-  qualities: { slug?: string; label?: string }[] | string[];
-  rawM3u8Url: string;
-  proxyM3u8Url: string;
-  thumbsVttUrl: string;
-  thumbsSpriteUrl: string;
-}
-
-interface SeriesEpisode {
-  path: string;
-  season: number;
-  episode: number;
-  title: string;
-}
-
-interface SeriesSeasonGroup {
-  season: number;
-  episodeCount: number;
-  episodes: SeriesEpisode[];
-}
-
-interface ExtractedResult {
-  ok: boolean;
-  sourceUrl: string;
-  path: string;
-  id: string;
-  tmdbId: number | null;
-  imdbId: string | null;
-  isSeries: boolean;
-  season: number | null;
-  episode: number | null;
-  title: string;
-  showTitle: string | null;
-  episodeTitle: string | null;
-  overview: string;
-  releaseDate: string;
-  runtimeMinutes: number | null;
-  categories: string[];
-  languages: { code?: string; name?: string }[];
-  qualities: { slug?: string; label?: string }[];
-  poster: string;
-  cover: string;
-  embedUrl: string;
-  streams: ExtractedStream[];
-  episodes: SeriesEpisode[];
-  seasons?: SeriesSeasonGroup[];
-}
-
-interface CompleteStatus {
-  ok: boolean;
-  ready: boolean;
-  building: boolean;
-  completedSeries: number;
-  totalSeries: number;
-  totalMovies: number;
-  totalSeasons: number;
-  totalEpisodes: number;
-  letterCounts: Record<string, number> | null;
-  builtAt: string | null;
-  lastError: string | null;
-}
+import { WorkingStreamsAtoZSection } from './components/WorkingStreamsAtoZSection';
 
 const REAL_HDPLAY4U_PYTHON_PLUGIN = `import base64
 import json
@@ -142,22 +63,18 @@ class HdPlay4uIE(InfoExtractor):
     def _real_extract(self, url):
         video_id = self._match_id(url)
         webpage = self._download_webpage(url, video_id)
-
         seal_key = self._search_regex(
             r"""window\\.__PA_SEAL_KEY__\\s*=\\s*["']([^"']+)["']""",
             webpage, 'seal key', default='pa4u-stream-seal-v1')
-
         play_json = self._search_regex(
             r'(?s)window\\.__PA_PLAY__\\s*=\\s*(\\{.*?\\});',
             webpage, 'play data')
         data = json.loads(play_json)
         item = data.get('item') or {}
         movie = data.get('movie') or {}
-
         formats = []
         subtitles = {}
         headers = {'Referer': 'https://hdplay4u.tv/', 'Origin': 'https://hdplay4u.tv'}
-
         for stream in data.get('streams') or []:
             m3u8_url = _unseal_pa_url(stream.get('m3u8_url'), seal_key)
             if not m3u8_url:
@@ -169,7 +86,6 @@ class HdPlay4uIE(InfoExtractor):
                 f['http_headers'] = headers
             formats.extend(fmts)
             self._merge_subtitles(subs, target=subtitles)
-
         return {
             'id': video_id,
             'title': item.get('title') or movie.get('title') or video_id,
@@ -200,18 +116,80 @@ class HdPlay4uCatalogIE(InfoExtractor):
 const ALPHABET = [
   'ALL',
   'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
-  'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
-  '#',
+  'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '#',
 ];
 
-export default function App() {
-  const [activeTab, setActiveTab] = useState<'catalog' | 'complete' | 'new-release' | 'url-replace' | 'extractor' | 'python' | 'cli'>('catalog');
+interface CatalogItem {
+  id: string;
+  path: string;
+  url: string;
+  type: 'movie' | 'series';
+  title: string;
+  letter: string;
+  year: string;
+  quality: string;
+  genres: string[];
+  langs: string[];
+  poster: string;
+  seasonBadge: string;
+}
 
-  // Catalog state (100% live from /api/catalog)
+interface ExtractedStream {
+  id: number | string;
+  label: string;
+  versionSlug: string | null;
+  rawM3u8Url: string;
+  proxyM3u8Url: string;
+  streamM3u8Url?: string;
+  thumbsVttUrl?: string;
+  thumbsSpriteUrl?: string;
+}
+
+interface ExtractedEpisode {
+  path: string;
+  season: number;
+  episode: number;
+  title: string;
+}
+
+interface ExtractedSeasonGroup {
+  season: number;
+  episodeCount: number;
+  episodes: ExtractedEpisode[];
+}
+
+interface ExtractedItemData {
+  ok: boolean;
+  sourceUrl: string;
+  path: string;
+  id: string;
+  tmdbId: number | null;
+  imdbId: string | null;
+  isSeries: boolean;
+  season: number | null;
+  episode: number | null;
+  title: string;
+  overview: string;
+  releaseDate: string;
+  runtimeMinutes: number | null;
+  categories: string[];
+  languages: Array<{ name?: string; code?: string }>;
+  qualities: any[];
+  poster: string;
+  cover: string;
+  streams: ExtractedStream[];
+  episodes: ExtractedEpisode[];
+  seasons: ExtractedSeasonGroup[];
+}
+
+type AppTab = 'catalog' | 'complete' | 'working-streams' | 'extractor' | 'python' | 'cli' | 'new-release' | 'url-replace';
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<AppTab>('catalog');
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [catalogLoading, setCatalogLoading] = useState<boolean>(true);
   const [catalogError, setCatalogError] = useState<string>('');
-  const [catalogScope, setCatalogScope] = useState<'page' | 'all'>('all');
+  const [catalogScope, setCatalogScope] = useState<'all' | 'page'>('all');
   const [page, setPage] = useState<number>(1);
   const [pagesToScan, setPagesToScan] = useState<number>(2);
   const [totalPages, setTotalPages] = useState<number>(1);
@@ -220,39 +198,33 @@ export default function App() {
   const [selectedLetter, setSelectedLetter] = useState<string>('ALL');
   const [selectedGenre, setSelectedGenre] = useState<string>('ALL');
   const [selectedLang, setSelectedLang] = useState<string>('ALL');
-  const [selectedType, setSelectedType] = useState<'ALL' | 'movie' | 'series'>('ALL');
+  const [selectedType, setSelectedType] = useState<string>('ALL');
   const [searchInput, setSearchInput] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [availableGenres, setAvailableGenres] = useState<string[]>([]);
   const [availableLangs, setAvailableLangs] = useState<string[]>([]);
 
-  // M3U playlist generation state (real backend extraction)
   const [m3uLoading, setM3uLoading] = useState<boolean>(false);
   const [m3uPreview, setM3uPreview] = useState<string>('');
   const [m3uCopied, setM3uCopied] = useState<boolean>(false);
   const [m3uError, setM3uError] = useState<string>('');
 
-  // Complete A-Z M3U & JSON Export Center state
-  const [completeStatus, setCompleteStatus] = useState<CompleteStatus | null>(null);
+  const [completeStatus, setCompleteStatus] = useState<any>(null);
   const [completeIncludeEpisodes, setCompleteIncludeEpisodes] = useState<boolean>(true);
   const [completePreviewLoading, setCompletePreviewLoading] = useState<boolean>(false);
   const [completeM3uPreview, setCompleteM3uPreview] = useState<string>('');
   const [completeJsonPreview, setCompleteJsonPreview] = useState<string>('');
   const [completeError, setCompleteError] = useState<string>('');
 
-  // Live Movie/Series Extractor state
   const [extractInput, setExtractInput] = useState<string>('https://hdplay4u.tv/watch/tt0126029');
   const [extractLoading, setExtractLoading] = useState<boolean>(false);
   const [extractError, setExtractError] = useState<string>('');
-  const [extracted, setExtracted] = useState<ExtractedResult | null>(null);
+  const [extracted, setExtracted] = useState<ExtractedItemData | null>(null);
   const [selectedStreamIdx, setSelectedStreamIdx] = useState<number>(0);
-  const [activeSeasonFilter, setActiveSeasonFilter] = useState<number | 'ALL'>('ALL');
+  const [activeSeasonFilter, setActiveSeasonFilter] = useState<'ALL' | number>('ALL');
 
-  // White-Label settings
   const [brandName, setBrandName] = useState<string>('WhiteLabel Stream Pro');
   const [copiedKey, setCopiedKey] = useState<string>('');
-
-  // Python & CLI
   const [pythonCode, setPythonCode] = useState<string>(REAL_HDPLAY4U_PYTHON_PLUGIN);
 
   const copyText = (key: string, text: string) => {
@@ -261,7 +233,6 @@ export default function App() {
     setTimeout(() => setCopiedKey(''), 2000);
   };
 
-  // Fetch real catalog from Express backend
   const fetchLiveCatalog = useCallback(async () => {
     setCatalogLoading(true);
     setCatalogError('');
@@ -276,12 +247,9 @@ export default function App() {
         type: selectedType,
       });
       if (searchQuery.trim()) params.set('q', searchQuery.trim());
-
       const resp = await fetch(`/api/catalog?${params.toString()}`);
       const data = await resp.json();
-      if (!resp.ok || !data.ok) {
-        throw new Error(data.error || `HTTP ${resp.status}`);
-      }
+      if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
       setCatalog(data.items || []);
       setTotalPages(data.totalPages || 1);
       if (data.letterCounts) setLetterCounts(data.letterCounts);
@@ -300,7 +268,6 @@ export default function App() {
     fetchLiveCatalog();
   }, [fetchLiveCatalog]);
 
-  // Poll /api/complete/status when Complete M3U & JSON tab is open
   const fetchCompleteStatus = useCallback(async () => {
     try {
       const resp = await fetch('/api/complete/status');
@@ -310,19 +277,22 @@ export default function App() {
         if (data.letterCounts) setLetterCounts(data.letterCounts);
       }
     } catch {
-      // ignore transient poll error
+      // ignore background status polling failure
     }
   }, []);
 
-  const triggerCompleteBuild = useCallback(async (refresh = false) => {
-    setCompleteError('');
-    try {
-      await fetch(`/api/complete/build${refresh ? '?refresh=1' : ''}`, { method: 'POST' });
-      await fetchCompleteStatus();
-    } catch (err: any) {
-      setCompleteError(err?.message || 'Failed to start full index build');
-    }
-  }, [fetchCompleteStatus]);
+  const triggerCompleteBuild = useCallback(
+    async (refresh = false) => {
+      setCompleteError('');
+      try {
+        await fetch(`/api/complete/build${refresh ? '?refresh=1' : ''}`, { method: 'POST' });
+        await fetchCompleteStatus();
+      } catch (err: any) {
+        setCompleteError(err?.message || 'Failed to start full index build');
+      }
+    },
+    [fetchCompleteStatus]
+  );
 
   useEffect(() => {
     if (activeTab !== 'complete') return;
@@ -337,7 +307,6 @@ export default function App() {
     }
   }, [activeTab, completeStatus, triggerCompleteBuild]);
 
-  // Extract a specific /watch/... or /series/... item live
   const extractItem = async (pathOrUrl: string) => {
     setExtractInput(pathOrUrl.startsWith('http') ? pathOrUrl : `https://hdplay4u.tv${pathOrUrl}`);
     setActiveTab('extractor');
@@ -348,15 +317,10 @@ export default function App() {
     try {
       const resp = await fetch(`/api/extract?path=${encodeURIComponent(pathOrUrl)}`);
       const data = await resp.json();
-      if (!resp.ok || !data.ok) {
-        throw new Error(data.error || `HTTP ${resp.status}`);
-      }
+      if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
       setExtracted(data);
-      if (data.season) {
-        setActiveSeasonFilter(data.season);
-      } else if (data.seasons?.length) {
-        setActiveSeasonFilter(data.seasons[0].season);
-      }
+      if (data.season) setActiveSeasonFilter(data.season);
+      else if (data.seasons?.length) setActiveSeasonFilter(data.seasons[0].season);
     } catch (err: any) {
       setExtractError(err?.message || 'Failed to extract live stream');
       setExtracted(null);
@@ -377,15 +341,12 @@ export default function App() {
         brand: brandName,
       });
       if (searchQuery.trim()) params.set('q', searchQuery.trim());
-      if (extra) {
-        Object.entries(extra).forEach(([k, v]) => params.set(k, v));
-      }
+      if (extra) Object.entries(extra).forEach(([k, v]) => params.set(k, v));
       return params.toString();
     },
     [selectedLetter, selectedType, selectedGenre, selectedLang, completeIncludeEpisodes, brandName, searchQuery]
   );
 
-  // Generate real working M3U playlist from backend (complete A-Z + episodes!)
   const handleGenerateRealM3u = async () => {
     setM3uLoading(true);
     setM3uError('');
@@ -411,7 +372,10 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = selectedLetter === 'ALL' ? 'hdplay4u-complete-A-to-Z.m3u' : `hdplay4u-letter-${selectedLetter === '#' ? 'num' : selectedLetter}.m3u`;
+    a.download =
+      selectedLetter === 'ALL'
+        ? 'hdplay4u-complete-A-to-Z.m3u'
+        : `hdplay4u-letter-${selectedLetter === '#' ? 'num' : selectedLetter}.m3u`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -421,15 +385,16 @@ export default function App() {
     setCompleteError('');
     try {
       const qs = buildCompleteExportQuery();
-      const [m3uResp, jsonResp] = await Promise.all([
-        fetch(`/api/playlist.m3u?${qs}`),
-        fetch(`/api/export.json?${qs}`),
-      ]);
+      const [m3uResp, jsonResp] = await Promise.all([fetch(`/api/playlist.m3u?${qs}`), fetch(`/api/export.json?${qs}`)]);
       if (!m3uResp.ok) throw new Error(`M3U HTTP ${m3uResp.status}`);
       if (!jsonResp.ok) throw new Error(`JSON HTTP ${jsonResp.status}`);
       const m3uText = await m3uResp.text();
       const jsonData = await jsonResp.json();
-      setCompleteM3uPreview(m3uText.split('\n').slice(0, 60).join('\n') + (m3uText.split('\n').length > 60 ? '\n\n# ... (truncated in preview — click Download .m3u for complete file)' : ''));
+      const lines = m3uText.split('\n');
+      setCompleteM3uPreview(
+        lines.slice(0, 60).join('\n') +
+          (lines.length > 60 ? '\n\n# ... (truncated in preview — click Download .m3u for complete file)' : '')
+      );
       setCompleteJsonPreview(
         JSON.stringify(
           {
@@ -490,9 +455,23 @@ export default function App() {
           id: s.id,
           label: s.label,
           hlsProxyUrl: s.proxyM3u8Url,
+          streamM3u8Url: s.streamM3u8Url,
           rawUpstreamM3u8: s.rawM3u8Url,
           requiresReferer: 'https://hdplay4u.tv/',
         })),
+        ...(extracted.episodes?.length
+          ? {
+              episodes: extracted.episodes.map((ep: any) => ({
+                season: ep.season,
+                episode: ep.episode,
+                title: ep.title,
+                path: ep.path,
+                streamUrl: ep.streamUrl || `${window.location.origin}/api/stream.m3u8?path=${encodeURIComponent(ep.path)}`,
+                streamM3u8Url: ep.streamM3u8Url || `${window.location.origin}/api/stream.m3u8?path=${encodeURIComponent(ep.path)}`,
+                extractApiUrl: ep.extractApiUrl || `${window.location.origin}/api/extract?path=${encodeURIComponent(ep.path)}`,
+              })),
+            }
+          : {}),
       },
       null,
       2
@@ -511,7 +490,7 @@ export default function App() {
     <div style="font-size:12px;color:#94a3b8;margin-top:4px;">${extracted.categories.join(' • ')}</div>
   </div>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"><\/script>
 <script>
   (function() {
     var video = document.getElementById('wl-player-${extracted.id}');
@@ -524,7 +503,7 @@ export default function App() {
       video.src = src;
     }
   })();
-</script>`;
+<\/script>`;
   }, [extracted, activeStream, brandName]);
 
   const cliCommand = useMemo(() => {
@@ -537,7 +516,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
-      {/* Header */}
       <header className="border-b border-slate-800 bg-slate-900/90 backdrop-blur sticky top-0 z-30 px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-rose-500 to-amber-500 flex items-center justify-center shadow-lg shadow-rose-500/20">
@@ -556,63 +534,57 @@ export default function App() {
           </div>
         </div>
 
-        {/* Navigation */}
         <nav className="flex flex-wrap items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
           <button
             onClick={() => setActiveTab('catalog')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium transition ${
-              activeTab === 'catalog'
-                ? 'bg-rose-500 text-slate-950 font-semibold'
-                : 'text-slate-400 hover:text-white hover:bg-slate-900'
+              activeTab === 'catalog' ? 'bg-rose-500 text-slate-950 font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-900'
             }`}
           >
             <List className="w-4 h-4" />
             <span>A–Z Live Catalog</span>
           </button>
+
           <button
             onClick={() => setActiveTab('complete')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium transition ${
-              activeTab === 'complete'
-                ? 'bg-rose-500 text-slate-950 font-semibold'
-                : 'text-slate-400 hover:text-white hover:bg-slate-900'
+              activeTab === 'complete' ? 'bg-rose-500 text-slate-950 font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-900'
             }`}
           >
             <FileJson className="w-4 h-4" />
             <span>Complete M3U &amp; JSON (A–Z)</span>
           </button>
+
           <button
             onClick={() => setActiveTab('extractor')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium transition ${
-              activeTab === 'extractor'
-                ? 'bg-rose-500 text-slate-950 font-semibold'
-                : 'text-slate-400 hover:text-white hover:bg-slate-900'
+              activeTab === 'extractor' ? 'bg-rose-500 text-slate-950 font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-900'
             }`}
           >
             <Play className="w-4 h-4" />
             <span>Live Player &amp; White-Label</span>
           </button>
+
           <button
             onClick={() => setActiveTab('python')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium transition ${
-              activeTab === 'python'
-                ? 'bg-rose-500 text-slate-950 font-semibold'
-                : 'text-slate-400 hover:text-white hover:bg-slate-900'
+              activeTab === 'python' ? 'bg-rose-500 text-slate-950 font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-900'
             }`}
           >
             <Code className="w-4 h-4" />
             <span>Python Plugin</span>
           </button>
+
           <button
             onClick={() => setActiveTab('cli')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium transition ${
-              activeTab === 'cli'
-                ? 'bg-rose-500 text-slate-950 font-semibold'
-                : 'text-slate-400 hover:text-white hover:bg-slate-900'
+              activeTab === 'cli' ? 'bg-rose-500 text-slate-950 font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-900'
             }`}
           >
             <Terminal className="w-4 h-4" />
             <span>CLI Commands</span>
           </button>
+
           <button
             onClick={() => setActiveTab('new-release')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition border whitespace-nowrap shrink-0 ${
@@ -624,6 +596,7 @@ export default function App() {
             <Sparkles className="w-4 h-4" />
             <span>NEW RELEASE</span>
           </button>
+
           <button
             onClick={() => setActiveTab('url-replace')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition border whitespace-nowrap shrink-0 ${
@@ -635,14 +608,24 @@ export default function App() {
             <ArrowRightLeft className="w-4 h-4" />
             <span>URL Replace &amp; Audit</span>
           </button>
+
+          <button
+            onClick={() => setActiveTab('working-streams')}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition border whitespace-nowrap shrink-0 ${
+              activeTab === 'working-streams'
+                ? 'bg-emerald-400 text-slate-950 border-emerald-300 shadow'
+                : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20'
+            }`}
+          >
+            <Radio className="w-4 h-4" />
+            <span>Working Streams (A–Z)</span>
+          </button>
         </nav>
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto p-5 flex flex-col gap-5">
-        {/* TAB 1: LIVE CATALOG EXPLORER */}
         {activeTab === 'catalog' && (
           <div className="flex flex-col gap-5">
-            {/* Search & Live Controls */}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
               <form
                 onSubmit={(e) => {
@@ -727,17 +710,12 @@ export default function App() {
                   disabled={m3uLoading || catalogLoading}
                   className="flex items-center gap-2 px-4 py-2 bg-rose-500 hover:bg-rose-400 text-slate-950 rounded-xl text-xs font-semibold transition disabled:opacity-50"
                 >
-                  {m3uLoading ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Download className="w-3.5 h-3.5" />
-                  )}
+                  {m3uLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
                   <span>{m3uLoading ? 'Building Complete M3U...' : 'Preview Complete M3U'}</span>
                 </button>
               </div>
             </div>
 
-            {/* A-Z Alphabet Filter */}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex flex-wrap gap-1.5 items-center justify-center">
               {ALPHABET.map((letter) => {
                 const count = letterCounts?.[letter];
@@ -762,11 +740,10 @@ export default function App() {
               })}
             </div>
 
-            {/* Type, Genre & Language Filters */}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center gap-3 justify-between">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-slate-400 font-medium">Type:</span>
-                {(['ALL', 'movie', 'series'] as const).map((t) => (
+                {['ALL', 'movie', 'series'].map((t) => (
                   <button
                     key={t}
                     onClick={() => {
@@ -849,7 +826,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* M3U Real Output Drawer */}
             {m3uError && (
               <div className="bg-rose-950/40 border border-rose-500/40 rounded-xl p-4 text-xs text-rose-300 flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0" />
@@ -861,12 +837,8 @@ export default function App() {
               <div className="bg-slate-900 border border-emerald-500/30 rounded-2xl p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-bold text-white">
-                      Verified Live M3U Playlist (Real Unsealed Proxied Streams)
-                    </h3>
-                    <p className="text-xs text-slate-400">
-                      Every stream URL below was live-extracted and verified from hdplay4u.tv.
-                    </p>
+                    <h3 className="text-sm font-bold text-white">Verified Live M3U Playlist (Real Unsealed Proxied Streams)</h3>
+                    <p className="text-xs text-slate-400">Every stream URL below was live-extracted and verified from hdplay4u.tv.</p>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -909,7 +881,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Catalog Error or Loading */}
             {catalogError && (
               <div className="bg-rose-950/40 border border-rose-500/40 rounded-2xl p-6 text-center space-y-2">
                 <AlertCircle className="w-6 h-6 text-rose-400 mx-auto" />
@@ -931,10 +902,10 @@ export default function App() {
             ) : catalog.length === 0 && !catalogError ? (
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center space-y-2">
                 <p className="text-sm font-semibold text-slate-200">
-                  No titles starting with &ldquo;{selectedLetter}&rdquo; on scanned page(s).
+                  No titles starting with “{selectedLetter}” on scanned page(s).
                 </p>
                 <p className="text-xs text-slate-400">
-                  Try increasing &ldquo;Scan pages&rdquo; above (e.g. Scan 6 pages) or use the Search bar.
+                  Try increasing “Scan pages” above (e.g. Scan 6 pages) or use the Search bar.
                 </p>
               </div>
             ) : (
@@ -973,18 +944,14 @@ export default function App() {
                         </span>
                       )}
                     </div>
-
                     <div className="p-3 flex-1 flex flex-col justify-between gap-2">
                       <div>
                         <div className="flex items-center justify-between text-[10px] text-slate-400 uppercase">
                           <span>{item.type}</span>
                           <span>{item.langs.join(', ')}</span>
                         </div>
-                        <h3 className="text-xs font-bold text-white mt-0.5 line-clamp-2">
-                          {item.title}
-                        </h3>
+                        <h3 className="text-xs font-bold text-white mt-0.5 line-clamp-2">{item.title}</h3>
                       </div>
-
                       <button
                         onClick={() => extractItem(item.path)}
                         className="w-full py-2 bg-rose-500 hover:bg-rose-400 text-slate-950 font-semibold rounded-xl text-[11px] flex items-center justify-center gap-1.5 transition"
@@ -1006,10 +973,8 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 2: COMPLETE A-Z M3U & JSON DOWNLOAD CENTER */}
         {activeTab === 'complete' && (
           <div className="flex flex-col gap-5">
-            {/* Index Status & Builder */}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
@@ -1041,7 +1006,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Live Build Progress */}
               {completeStatus?.building && (
                 <div className="bg-slate-950 border border-indigo-500/30 rounded-xl p-3.5 space-y-2">
                   <div className="flex items-center justify-between text-xs">
@@ -1050,21 +1014,25 @@ export default function App() {
                       Scanning Web Series Seasons &amp; Episodes...
                     </span>
                     <span className="font-mono text-slate-300">
-                      {completeStatus.completedSeries} / {completeStatus.totalSeries || '?'} series ({completeStatus.totalSeasons} seasons • {completeStatus.totalEpisodes} episodes)
+                      {completeStatus.completedSeries} / {completeStatus.totalSeries || '?'} series (
+                      {completeStatus.totalSeasons} seasons • {completeStatus.totalEpisodes} episodes)
                     </span>
                   </div>
                   <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden">
                     <div
                       className="h-full bg-gradient-to-r from-rose-500 to-indigo-500 transition-all duration-300"
                       style={{
-                        width: `${completeStatus.totalSeries ? Math.round((completeStatus.completedSeries / completeStatus.totalSeries) * 100) : 10}%`,
+                        width: `${
+                          completeStatus.totalSeries
+                            ? Math.round((completeStatus.completedSeries / completeStatus.totalSeries) * 100)
+                            : 10
+                        }%`,
                       }}
                     />
                   </div>
                 </div>
               )}
 
-              {/* Summary Metrics */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5">
                   <div className="text-[11px] text-slate-400">Available Movies</div>
@@ -1074,25 +1042,18 @@ export default function App() {
                 </div>
                 <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5">
                   <div className="text-[11px] text-slate-400">Available Web Series</div>
-                  <div className="text-xl font-bold text-rose-400 mt-0.5">
-                    {completeStatus?.totalSeries ?? '—'}
-                  </div>
+                  <div className="text-xl font-bold text-rose-400 mt-0.5">{completeStatus?.totalSeries ?? '—'}</div>
                 </div>
                 <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5">
                   <div className="text-[11px] text-slate-400">Total Seasons</div>
-                  <div className="text-xl font-bold text-indigo-400 mt-0.5">
-                    {completeStatus?.totalSeasons ?? '—'}
-                  </div>
+                  <div className="text-xl font-bold text-indigo-400 mt-0.5">{completeStatus?.totalSeasons ?? '—'}</div>
                 </div>
                 <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5">
                   <div className="text-[11px] text-slate-400">Total Episodes</div>
-                  <div className="text-xl font-bold text-emerald-400 mt-0.5">
-                    {completeStatus?.totalEpisodes ?? '—'}
-                  </div>
+                  <div className="text-xl font-bold text-emerald-400 mt-0.5">{completeStatus?.totalEpisodes ?? '—'}</div>
                 </div>
               </div>
 
-              {/* Filter + Direct Complete Download Buttons */}
               <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-col lg:flex-row gap-4 items-stretch lg:items-center justify-between">
                 <div className="flex flex-wrap items-center gap-2.5 text-xs">
                   <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
@@ -1117,7 +1078,7 @@ export default function App() {
                   </select>
                   <select
                     value={selectedType}
-                    onChange={(e) => setSelectedType(e.target.value as any)}
+                    onChange={(e) => setSelectedType(e.target.value)}
                     className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
                   >
                     <option value="ALL">Movies + Series</option>
@@ -1144,24 +1105,14 @@ export default function App() {
                     <span>Download Complete .JSON</span>
                   </a>
                   <button
-                    onClick={() =>
-                      copyText(
-                        'm3uAll',
-                        `${window.location.origin}/api/playlist.m3u?${buildCompleteExportQuery()}`
-                      )
-                    }
+                    onClick={() => copyText('m3uAll', `${window.location.origin}/api/playlist.m3u?${buildCompleteExportQuery()}`)}
                     className="flex items-center gap-1.5 px-3 py-2.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-medium"
                   >
                     {copiedKey === 'm3uAll' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                     <span>{copiedKey === 'm3uAll' ? 'M3U URL Copied!' : 'Copy M3U URL'}</span>
                   </button>
                   <button
-                    onClick={() =>
-                      copyText(
-                        'jsonAll',
-                        `${window.location.origin}/api/export.json?${buildCompleteExportQuery()}`
-                      )
-                    }
+                    onClick={() => copyText('jsonAll', `${window.location.origin}/api/export.json?${buildCompleteExportQuery()}`)}
                     className="flex items-center gap-1.5 px-3 py-2.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-medium"
                   >
                     {copiedKey === 'jsonAll' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
@@ -1178,22 +1129,22 @@ export default function App() {
               )}
             </div>
 
-            {/* A to Z Links & Direct File Downloads Matrix */}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
               <div>
-                <h3 className="text-sm font-bold text-white">
-                  A to Z Content Links, M3U Playlists &amp; JSON Files (Every Letter)
-                </h3>
+                <h3 className="text-sm font-bold text-white">A to Z Content Links, M3U Playlists &amp; JSON Files (Every Letter)</h3>
                 <p className="text-xs text-slate-400 mt-0.5">
                   Browse, copy live URL, or directly download the .m3u playlist or .json file for any letter A–Z.
                 </p>
               </div>
-
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
                 {ALPHABET.map((letter) => {
                   const count = letterCounts?.[letter];
-                  const m3uLink = `/api/playlist.m3u?scope=all&letter=${encodeURIComponent(letter)}&includeEpisodes=${completeIncludeEpisodes ? '1' : '0'}`;
-                  const jsonLink = `/api/export.json?letter=${encodeURIComponent(letter)}&includeEpisodes=${completeIncludeEpisodes ? '1' : '0'}`;
+                  const m3uLink = `/api/playlist.m3u?scope=all&letter=${encodeURIComponent(letter)}&includeEpisodes=${
+                    completeIncludeEpisodes ? '1' : '0'
+                  }`;
+                  const jsonLink = `/api/export.json?letter=${encodeURIComponent(letter)}&includeEpisodes=${
+                    completeIncludeEpisodes ? '1' : '0'
+                  }`;
                   return (
                     <div
                       key={letter}
@@ -1212,7 +1163,6 @@ export default function App() {
                           {typeof count === 'number' ? `${count} titles` : 'Live'}
                         </span>
                       </div>
-
                       <div className="grid grid-cols-2 gap-1.5 text-[11px]">
                         <a
                           href={`${m3uLink}&download=1`}
@@ -1234,7 +1184,11 @@ export default function App() {
                           onClick={() => copyText(`m3u-${letter}`, `${window.location.origin}${m3uLink}`)}
                           className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800"
                         >
-                          {copiedKey === `m3u-${letter}` ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                          {copiedKey === `m3u-${letter}` ? (
+                            <Check className="w-3 h-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
                           <span>M3U Link</span>
                         </button>
                         <button
@@ -1256,7 +1210,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Live M3U & JSON Previews */}
             {(completeM3uPreview || completeJsonPreview) && (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 {completeM3uPreview && (
@@ -1300,20 +1253,16 @@ export default function App() {
           </div>
         )}
 
-        {/* PERMANENT NEW RELEASE 7-DAY DATA & AUTO-TEST MODULE */}
-        {activeTab === 'new-release' && (
-          <NewReleaseCenter onPlayItem={extractItem} />
-        )}
+        {activeTab === 'new-release' && <NewReleaseCenter onPlayItem={extractItem} />}
 
-        {/* ISOLATED URL REPLACEMENT, AUTO-UPDATE & COMPLETE SYSTEM AUDIT */}
         {activeTab === 'url-replace' && (
-          <UrlReplacementCenter onCatalogSourceChanged={fetchLiveCatalog} />
+          <UrlReplacementCenter onCatalogSourceChanged={fetchLiveCatalog} onPlayItem={extractItem} />
         )}
 
-        {/* TAB 2: LIVE MOVIE / SERIES EXTRACTOR & WHITE-LABEL PLAYER */}
+        {activeTab === 'working-streams' && <WorkingStreamsAtoZSection onPlayItem={extractItem} />}
+
         {activeTab === 'extractor' && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Left column: URL Input + White-Label Branding + Series Episodes */}
             <div className="flex flex-col gap-5">
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
                 <h3 className="text-sm font-semibold text-white flex items-center gap-2">
@@ -1339,11 +1288,7 @@ export default function App() {
                     disabled={extractLoading}
                     className="w-full py-2.5 bg-rose-500 hover:bg-rose-400 text-slate-950 font-semibold rounded-xl text-xs flex items-center justify-center gap-2 disabled:opacity-50"
                   >
-                    {extractLoading ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Play className="w-4 h-4 fill-current" />
-                    )}
+                    {extractLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4 fill-current" />}
                     <span>{extractLoading ? 'Extracting Live Streams...' : 'Extract Live Video & Info'}</span>
                   </button>
                 </form>
@@ -1368,17 +1313,12 @@ export default function App() {
                     onClick={() => copyText('embed', whiteLabelEmbedHtml)}
                     className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-medium flex items-center justify-center gap-2"
                   >
-                    {copiedKey === 'embed' ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" />
-                    )}
+                    {copiedKey === 'embed' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                     <span>{copiedKey === 'embed' ? 'HTML Embed Copied!' : 'Copy White-Label HTML Embed'}</span>
                   </button>
                 )}
               </div>
 
-              {/* Episodes list grouped by Season if series */}
               {extracted?.episodes && extracted.episodes.length > 0 && (
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
                   <div className="flex items-center justify-between gap-2">
@@ -1440,7 +1380,6 @@ export default function App() {
               )}
             </div>
 
-            {/* Right column: Live HLS Player + Extracted Info + White-Label JSON */}
             <div className="lg:col-span-2 flex flex-col gap-5">
               {extractError && (
                 <div className="bg-rose-950/40 border border-rose-500/40 rounded-2xl p-5 flex items-center gap-3 text-rose-300 text-xs">
@@ -1454,7 +1393,7 @@ export default function App() {
                   <Video className="w-10 h-10 text-rose-400 mx-auto" />
                   <h3 className="text-base font-bold text-white">No Video Extracted Yet</h3>
                   <p className="text-xs text-slate-400 max-w-md mx-auto">
-                    Click &ldquo;Extract &amp; Play&rdquo; on any movie or series from the A–Z Live Catalog, or paste a real{' '}
+                    Click “Extract &amp; Play” on any movie or series from the A–Z Live Catalog, or paste a real{' '}
                     <code className="text-rose-400">https://hdplay4u.tv/watch/...</code> URL on the left.
                   </p>
                 </div>
@@ -1462,17 +1401,16 @@ export default function App() {
 
               {extracted && (
                 <>
-                  {/* Live Working HLS Video Player */}
                   {activeStream && (
                     <HlsVideoPlayer
                       src={activeStream.proxyM3u8Url}
+                      fallbackSrc={activeStream.streamM3u8Url}
                       poster={extracted.cover || extracted.poster}
                       title={extracted.title}
                       brandName={brandName}
                     />
                   )}
 
-                  {/* Metadata & Stream Links Card */}
                   <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
                     <div className="flex flex-col sm:flex-row gap-4">
                       {extracted.poster && (
@@ -1487,9 +1425,7 @@ export default function App() {
                           <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-400 text-[11px] font-mono border border-rose-500/30">
                             {extracted.isSeries ? 'SERIES' : 'MOVIE'}
                           </span>
-                          {extracted.releaseDate && (
-                            <span className="text-xs text-slate-400">{extracted.releaseDate}</span>
-                          )}
+                          {extracted.releaseDate && <span className="text-xs text-slate-400">{extracted.releaseDate}</span>}
                           {extracted.runtimeMinutes && (
                             <span className="text-xs text-slate-400">• {extracted.runtimeMinutes} min</span>
                           )}
@@ -1525,7 +1461,6 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Stream Selector & Extracted URLs */}
                     {extracted.streams.length > 0 && (
                       <div className="space-y-2.5 pt-3 border-t border-slate-800">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1592,12 +1527,9 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* White-Label JSON Payload */}
                   <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-2.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-white">
-                        White-Label JSON API Output
-                      </span>
+                      <span className="text-xs font-semibold text-white">White-Label JSON API Output</span>
                       <button
                         onClick={() => copyText('json', whiteLabelJson)}
                         className="text-xs text-rose-400 hover:underline flex items-center gap-1"
@@ -1616,7 +1548,6 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 3: PYTHON PLUGIN */}
         {activeTab === 'python' && (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden flex flex-col">
             <div className="bg-slate-800/80 px-5 py-3 border-b border-slate-700 flex flex-wrap items-center justify-between gap-2">
@@ -1652,7 +1583,6 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 4: CLI COMMANDS */}
         {activeTab === 'cli' && (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
             <div className="flex items-center justify-between">
